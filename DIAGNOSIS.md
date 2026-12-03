@@ -52,3 +52,49 @@ Observed outputs on the unmodified starter code:
 ---
 
 
+
+## 3. Before vs. After Verification Evidence
+
+| Run Mode | Before (Wrong / Crashed / Readers) | After (Wrong / Crashed / Readers) |
+| :--- | :--- | :--- |
+| `BatchTally run` (8 threads) | Wrong (`585407` vs `822257`), worker crashes | `822257` grand, `73815` held (`740` notes), 0 crashes |
+| `BatchTally stress` (200 runs, 16 threads) | `200` wrong, `34` crashed, `30000` opened / `0` closed | `0` wrong, `0` crashed, `30000` opened / `30000` closed |
+| `BatchTally stress 500 8` | `500` wrong, `84` crashed, `75000` opened / `0` closed | `0` wrong, `0` crashed, `75000` opened / `75000` closed |
+| `BatchTally stress 500 32` | — | `0` wrong, `0` crashed, `75000` opened / `75000` closed |
+
+**Single `run` output after fixes:**
+```text
+Shippable cases per line:
+  LINE_A: 272569
+  LINE_B: 275978
+  LINE_C: 273710
+Held cases: 73815 (740 held runs)
+Grand shippable total: 822257
+```
+
+**Unit tests (`mvn test`):** `19` tests run, `0` failures, `0` errors.
+
+---
+
+## 4. Design Notes & SOLID Rationale
+
+1. **Zero Shared Mutable State During File Processing (over coarse locks or shared concurrent maps):**
+   - *Choice:* Each worker parses one shift log into an isolated, immutable `TallyResult` (`Map.copyOf`, `Set.copyOf`) and returns it via `Callable<TallyResult>` + `ExecutorService.invokeAll(...)` inside `BatchCoordinator`. The coordinator merges the `Future` results sequentially and returns an immutable `TallyResult` with no mutable instance state.
+   - *Why over alternatives:* Serializing file reads or wrapping `processFile` in `synchronized` would destroy concurrency. Eliminating shared mutable state removes contention and makes each worker deterministic and trivially testable.
+   - *Resource & lifecycle safety:* `LogFileReader.readFile` uses `try-with-resources` on `BufferedReader` (backed by NIO.2 `Files.newBufferedReader` with UTF-8), and `BatchCoordinator` uses Java 21's `AutoCloseable` `ExecutorService` (`try-with-resources`) plus `Future.get()` and timeout checks so no file handle, thread, or exception is ever leaked or swallowed.
+
+2. **Compiler-Enforced Extensibility for `REWORK` Runs:**
+   - *Choice:* Modeled log entries as a `sealed interface ProductionRecord permits StandardRun, QualityHoldRun` with immutable `record` implementations, paired with an exhaustive pattern-matching `switch` (no `default` branch) in `TallyResult.fromRecords`.
+   - *Why:* When Nsawam Cannery introduces `ReworkRun` and adds it to `permits`, the Java compiler immediately fails to compile at every `switch` over `ProductionRecord` until the new run type's counting rules are explicitly implemented—making silent omissions impossible.
+
+3. **SOLID & Clean Code Structure:**
+   - **SRP:** Separated domain records (`ProductionRecord`), tally aggregation (`TallyResult`), file reading/validation (`LogFileReader`), concurrent batch orchestration (`BatchCoordinator`), and CLI/harness (`BatchTally`).
+   - **OCP & LSP:** Adding `ReworkRun` extends `ProductionRecord` without breaking existing `StandardRun`/`QualityHoldRun` contracts; both subtypes honour the `ProductionRecord` interface cleanly.
+   - **ISP & DIP:** `LogFileReader` depends on small `@FunctionalInterface` abstractions (`ReaderOpener`, `RecordParser`) injected via constructor rather than hardcoding `FileReader` or static file I/O.
+
+---
+
+## 5. One Improvement Beyond the Brief
+
+- **What:** Strict CSV/record validation with contextual error reporting (`LogProcessingException` carrying the exact **file path and line number** for malformed column counts, negative/non-numeric case counts, or unknown run types), backed by a JUnit 5 test suite (`BatchTallyTest`).
+- **Why it matters:** In production, a corrupted shift log line previously either crashed with a raw `ArrayIndexOutOfBoundsException`/`NumberFormatException` or silently skipped unknown run types. Pinpointing the exact file and line lets morning operators fix bad shift logs immediately without guessing, and the JUnit 5 suite gives the next engineer fast regression safety.

@@ -1,42 +1,35 @@
 # Nsawam Cannery: Nightly Production Tally
 
-Starter repository for the **Java Advanced** applied lab. Read the lab brief
-alongside this repository; it explains the business, what you must deliver, and how
-your work is assessed.
+Nightly batch job that reads the day's shift logs from `data/` (one file per production line per shift), totals shippable cases per production line, and tracks quality-hold cases and held-run notes separately.
 
-## What this is
+## Architecture
 
-This is the night job that reads the day's shift logs, one file per production line per shift, and totals the shippable cases each line produced, with quality-hold cases counted apart. It passes casual use, but under load it is unreliable: the totals are
-sometimes wrong, now and then it crashes, and it leaks resources the longer it runs.
-Your job is to work out why, fix it properly, and prove it is fixed, without changing
-what it reports.
+- **`ProductionRecord`** — Sealed record hierarchy (`StandardRun`, `QualityHoldRun`) ensuring compile-time exhaustiveness when new run types (such as rework runs) are introduced.
+- **`TallyResult`** — Immutable tally snapshot and deterministic merger.
+- **`LogFileReader`** — Resource-safe shift log reader and validator (`try-with-resources`, UTF-8, contextual file/line error reporting).
+- **`BatchCoordinator`** — Concurrent batch orchestrator using `ExecutorService` and isolated per-file tasks.
+- **`BatchTally`** — CLI entry point (`run`, `stress`, `generate`) and report printer.
 
-## Running it
+## Running
 
-Plain Java, no external dependencies. You need JDK 21. Sample data is already in `data/`.
+Requires Java 21+ (Maven or `javac`). Sample shift logs and expected totals are in `data/`.
 
 ```bash
-javac -d target/classes src/main/java/BatchTally.java
+# compile and run unit tests
+mvn test
 
-# run the job once and print the line totals
+# or compile directly with javac
+javac -d target/classes -sourcepath src/main/java src/main/java/BatchTally.java
+
+# run the nightly tally and print line totals
 java -cp target/classes BatchTally run
 
-# reproduce the failures: runs the job many times and compares each result
-# with the known correct answer (default 200 runs on 16 threads)
+# run the stress harness (default 200 runs on 16 threads)
 java -cp target/classes BatchTally stress
 java -cp target/classes BatchTally stress 500 8     # runs, then threads
 
-# regenerate the sample data (optional; rewrites data/ and the expected answer)
+# regenerate sample data and data/EXPECTED.txt
 java -cp target/classes BatchTally generate
 ```
 
-Run `stress` first, before changing anything. It is your evidence: note how many runs
-come out wrong, how many had a worker thread crash, and the count of log readers opened
-and closed. Run it again after each fix.
-
-## What to hand in
-
-See the lab brief: DIAGNOSIS.md, committed before your first code change and using the
-stress results as evidence; a corrected version that is right under load, with before and
-after stress results; a short design rationale; and one improvement. You will talk
-through your work in a live review.
+See [DIAGNOSIS.md](DIAGNOSIS.md) for the root-cause diagnosis, before/after stress evidence, design rationale, and validation improvements.
